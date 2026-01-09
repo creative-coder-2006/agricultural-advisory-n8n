@@ -1,0 +1,16 @@
+FROM n8nio/n8n:latest
+
+USER root
+
+# Copy workflow file
+COPY project.json /home/node/.n8n/workflows/
+
+# Set permissions
+RUN chown -R node:node /home/node/.n8n
+
+USER node
+
+# Expose n8n port
+EXPOSE 5678
+
+CMD ["n8n", "start"]

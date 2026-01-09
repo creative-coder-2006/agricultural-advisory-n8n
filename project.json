@@ -1,0 +1,671 @@
+{
+  "name": "Agricultural Advisory Voice System",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "twilio-incoming-call",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook_incoming_call",
+      "name": "1. Incoming Call Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "twilio-voice-incoming"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Response>\n  <Say language=\"en-IN\" voice=\"Polly.Aditi\">Welcome to the Agricultural Advisory Service. Please explain your farming problem in your own language.</Say>\n  <Start>\n    <Stream url=\"wss://{{$env.N8N_WEBHOOK_URL}}/audio-stream\" />\n  </Start>\n  <Pause length=\"30\"/>\n</Response>",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/xml"
+              }
+            ]
+          }
+        }
+      },
+      "id": "twiml_welcome",
+      "name": "2. Send Welcome TwiML",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "callSid",
+              "value": "={{ $json.CallSid }}"
+            },
+            {
+              "name": "callerNumber",
+              "value": "={{ $json.From }}"
+            },
+            {
+              "name": "timestamp",
+              "value": "={{ $now.toISO() }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set_call_metadata",
+      "name": "Store Call Metadata",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [460, 480]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "audio-stream",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook_audio_stream",
+      "name": "3. Audio Stream Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [680, 300],
+      "webhookId": "twilio-audio-stream"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "id": "merge_audio_chunks",
+      "name": "Merge Audio Chunks",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/audio/transcriptions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "model",
+              "value": "whisper-1"
+            },
+            {
+              "name": "file",
+              "value": "={{ $binary.audio }}"
+            },
+            {
+              "name": "language",
+              "value": ""
+            },
+            {
+              "name": "response_format",
+              "value": "verbose_json"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "id": "stt_transcription",
+      "name": "4. Speech-to-Text (Whisper)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "confidence_check",
+              "leftValue": "={{ $json.confidence }}",
+              "rightValue": "0.7",
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check_confidence",
+      "name": "Check Language Confidence",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "create",
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o",
+          "mode": "list",
+          "cachedResultName": "gpt-4o"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=You are an expert agricultural data extraction agent.\n\nExtract the following structured information from the farmer's statement:\n- soil_type\n- crop_name\n- growth_stage\n- state\n- district\n- mandal\n- problem_category (pest/disease/deficiency/weather)\n- problem_description\n\nFarmer's statement:\n{{ $json.text }}\n\nDetected language: {{ $json.language }}\n\nRespond ONLY with valid JSON.",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.3,
+          "response_format": "json_object"
+        }
+      },
+      "id": "llm_intake_extraction",
+      "name": "5. Extract Structured Data (LLM-1)",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.5,
+      "position": [1560, 200]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "extracted_data",
+              "name": "extractedData",
+              "value": "={{ JSON.parse($json.choices[0].message.content) }}",
+              "type": "object"
+            },
+            {
+              "id": "original_language",
+              "name": "originalLanguage",
+              "value": "={{ $('4. Speech-to-Text (Whisper)').item.json.language }}",
+              "type": "string"
+            },
+            {
+              "id": "transcript",
+              "name": "transcript",
+              "value": "={{ $('4. Speech-to-Text (Whisper)').item.json.text }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set_extracted_json",
+      "name": "Store Extracted Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1780, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "missing_fields",
+              "leftValue": "={{ $json.extractedData.crop_name && $json.extractedData.problem_description }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check_mandatory_fields",
+      "name": "6. Check Mandatory Fields",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2000, 200]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "create",
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=Generate a clarifying question in {{ $json.originalLanguage }} to ask the farmer for missing information.\n\nExtracted data: {{ JSON.stringify($json.extractedData) }}\n\nAsk for the most critical missing field. Keep it conversational and simple.",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "llm_clarification",
+      "name": "Generate Clarification Question",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.5,
+      "position": [2220, 380]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/text-to-speech/21m00Tcm4TlvDq8ikWAM",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "elevenLabsApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": {{ $json.choices[0].message.content }},\n  \"model_id\": \"eleven_multilingual_v2\",\n  \"voice_settings\": {\n    \"stability\": 0.5,\n    \"similarity_boost\": 0.75\n  }\n}",
+        "options": {}
+      },
+      "id": "tts_clarification",
+      "name": "Convert to Speech (TTS)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2440, 380]
+    },
+    {
+      "parameters": {
+        "operation": "search",
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "agricultural_knowledge",
+          "mode": "list"
+        },
+        "query": "={{ $json.extractedData.problem_description }}",
+        "limit": 5,
+        "filter": {
+          "must": [
+            {
+              "key": "crop_type",
+              "match": {
+                "value": "={{ $json.extractedData.crop_name }}"
+              }
+            },
+            {
+              "key": "problem_category",
+              "match": {
+                "value": "={{ $json.extractedData.problem_category }}"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "rag_retrieval",
+      "name": "8. RAG Knowledge Retrieval",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1,
+      "position": [2220, 200]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "rag_context",
+              "name": "ragContext",
+              "value": "={{ $json.map(item => item.payload.content).join('\\n\\n---\\n\\n') }}",
+              "type": "string"
+            },
+            {
+              "id": "sources",
+              "name": "sources",
+              "value": "={{ $json.map(item => item.payload.source) }}",
+              "type": "array"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set_rag_context",
+      "name": "Bundle RAG Context",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [2440, 200]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "create",
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=You are an agricultural advisor. Generate practical, grounded advice based ONLY on the provided knowledge base content.\n\n**Farmer's Problem:**\nCrop: {{ $('Store Extracted Data').item.json.extractedData.crop_name }}\nProblem: {{ $('Store Extracted Data').item.json.extractedData.problem_description }}\nGrowth Stage: {{ $('Store Extracted Data').item.json.extractedData.growth_stage }}\nLocation: {{ $('Store Extracted Data').item.json.extractedData.district }}, {{ $('Store Extracted Data').item.json.extractedData.state }}\n\n**Knowledge Base Context:**\n{{ $json.ragContext }}\n\n**Instructions:**\n- Use ONLY information from the knowledge base\n- Provide step-by-step actionable advice\n- Include dosages, timing, and precautions\n- Suggest low-cost alternatives where possible\n- Keep language simple and practical\n- Do NOT hallucinate or add external information\n\nGenerate the advisory in English first.",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "llm_advisory_generation",
+      "name": "9. Generate Advisory (LLM-2)",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.5,
+      "position": [2660, 200]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "create",
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=Translate the following agricultural advisory into {{ $('Store Extracted Data').item.json.originalLanguage }}.\n\nOptimize for SPOKEN delivery:\n- Use conversational tone\n- Break into short sentences\n- Use common local terms\n- Sound calm and trustworthy\n\nEnglish Advisory:\n{{ $json.choices[0].message.content }}\n\nProvide ONLY the translated text, no preamble.",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.3
+        }
+      },
+      "id": "llm_translation",
+      "name": "10. Translate to Local Language (LLM-3)",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.5,
+      "position": [2880, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/text-to-speech/21m00Tcm4TlvDq8ikWAM",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "elevenLabsApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": {{ $json.choices[0].message.content }},\n  \"model_id\": \"eleven_multilingual_v2\",\n  \"voice_settings\": {\n    \"stability\": 0.6,\n    \"similarity_boost\": 0.8,\n    \"speaking_rate\": 0.9\n  }\n}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "tts_final_advisory",
+      "name": "11. Convert Advisory to Speech (ElevenLabs)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3100, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "=<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Response>\n  <Play>{{ $json.audioUrl }}</Play>\n  <Gather input=\"speech\" action=\"/repeat-or-end\" timeout=\"5\">\n    <Say language=\"{{ $('Store Extracted Data').item.json.originalLanguage }}\">Would you like me to repeat this advice or send it via SMS?</Say>\n  </Gather>\n</Response>",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/xml"
+              }
+            ]
+          }
+        }
+      },
+      "id": "twiml_play_advisory",
+      "name": "12. Play Advisory to Farmer",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [3320, 200]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO call_logs (\n  call_sid,\n  caller_number,\n  detected_language,\n  crop_name,\n  problem_category,\n  problem_description,\n  district,\n  state,\n  advisory_given,\n  knowledge_sources,\n  timestamp\n) VALUES (\n  '{{ $('Store Call Metadata').item.json.callSid }}',\n  '{{ $('Store Call Metadata').item.json.callerNumber }}',\n  '{{ $('Store Extracted Data').item.json.originalLanguage }}',\n  '{{ $('Store Extracted Data').item.json.extractedData.crop_name }}',\n  '{{ $('Store Extracted Data').item.json.extractedData.problem_category }}',\n  '{{ $('Store Extracted Data').item.json.extractedData.problem_description }}',\n  '{{ $('Store Extracted Data').item.json.extractedData.district }}',\n  '{{ $('Store Extracted Data').item.json.extractedData.state }}',\n  '{{ $('10. Translate to Local Language (LLM-3)').item.json.choices[0].message.content }}',\n  '{{ JSON.stringify($('Bundle RAG Context').item.json.sources) }}',\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "db_log_call",
+      "name": "13. Log Call Data",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [3540, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "=<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Response>\n  <Say>I'm sorry, I couldn't understand that clearly. Please repeat slowly.</Say>\n  <Redirect>/twilio-incoming-call</Redirect>\n</Response>",
+        "options": {}
+      },
+      "id": "low_confidence_response",
+      "name": "Low Confidence - Ask to Repeat",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1560, 400]
+    }
+  ],
+  "connections": {
+    "1. Incoming Call Webhook": {
+      "main": [
+        [
+          {
+            "node": "2. Send Welcome TwiML",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Store Call Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. Audio Stream Webhook": {
+      "main": [
+        [
+          {
+            "node": "Merge Audio Chunks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Audio Chunks": {
+      "main": [
+        [
+          {
+            "node": "4. Speech-to-Text (Whisper)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. Speech-to-Text (Whisper)": {
+      "main": [
+        [
+          {
+            "node": "Check Language Confidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Language Confidence": {
+      "main": [
+        [
+          {
+            "node": "5. Extract Structured Data (LLM-1)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Low Confidence - Ask to Repeat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5. Extract Structured Data (LLM-1)": {
+      "main": [
+        [
+          {
+            "node": "Store Extracted Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Extracted Data": {
+      "main": [
+        [
+          {
+            "node": "6. Check Mandatory Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "6. Check Mandatory Fields": {
+      "main": [
+        [
+          {
+            "node": "8. RAG Knowledge Retrieval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Generate Clarification Question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Clarification Question": {
+      "main": [
+        [
+          {
+            "node": "Convert to Speech (TTS)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "8. RAG Knowledge Retrieval": {
+      "main": [
+        [
+          {
+            "node": "Bundle RAG Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bundle RAG Context": {
+      "main": [
+        [
+          {
+            "node": "9. Generate Advisory (LLM-2)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "9. Generate Advisory (LLM-2)": {
+      "main": [
+        [
+          {
+            "node": "10. Translate to Local Language (LLM-3)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "10. Translate to Local Language (LLM-3)": {
+      "main": [
+        [
+          {
+            "node": "11. Convert Advisory to Speech (ElevenLabs)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "11. Convert Advisory to Speech (ElevenLabs)": {
+      "main": [
+        [
+          {
+            "node": "12. Play Advisory to Farmer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "12. Play Advisory to Farmer": {
+      "main": [
+        [
+          {
+            "node": "13. Log Call Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2026-01-09T00:00:00.000Z",
+  "versionId": "1"
+}
